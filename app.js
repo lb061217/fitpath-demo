@@ -178,7 +178,8 @@ const state = {
     polyline: null,
     geocoder: null,
     loadPromise: null,
-    initialized: false
+    initialized: false,
+    runtimeAlert: ""
   },
   officialBridge: {
     status: null,
@@ -261,6 +262,17 @@ function showToast(message) {
   toast.classList.add("is-visible");
   clearTimeout(state.toastTimer);
   state.toastTimer = setTimeout(() => toast.classList.remove("is-visible"), 2600);
+}
+
+function installMapAlertBridge() {
+  window.alert = (message) => {
+    const text = String(message || "百度地图返回了未知警告").slice(0, 240);
+    state.map.runtimeAlert = text;
+    showToast(`百度地图：${text}`);
+    if (routeDesignerDialog.open && state.designer.mode === "map") {
+      showMapUnavailable("百度地图校验失败", text);
+    }
+  };
 }
 
 class ApiClientError extends Error {
@@ -1330,9 +1342,10 @@ async function switchDesignerMode(mode) {
     }
     updateDesignerStats();
   } catch (error) {
+    const detail = state.map.runtimeAlert || error.message;
     showMapUnavailable(
       "百度地图加载失败",
-      `${error.message}。请检查 AK、域名白名单、HTTPS 和网络连接。`
+      `${detail}。请检查 AK 类型是否为浏览器端、Referer 白名单、HTTPS 和网络连接。`
     );
   }
 }
@@ -2707,6 +2720,7 @@ function bindEvents() {
 function init() {
   updateSystemTime();
   setInterval(updateSystemTime, 30000);
+  installMapAlertBridge();
   updateIntensity(2);
   selectActivity("run");
   loadSavedCustomRoute();
