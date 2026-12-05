@@ -1,0 +1,11 @@
+{
+  "name": "步迹 FitPath · 体适能训练伴侣",
+  "short_name": "步迹",
+  "description": "手机优先的体适能训练模拟、路线记录与摄像头校验体验原型。",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#071827",
+  "theme_color": "#071827",
+  "lang": "zh-CN",
+  "orientation": "portrait"
+}

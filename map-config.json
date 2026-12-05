@@ -1,0 +1,8 @@
+{
+  "provider": "baidu",
+  "configured": false,
+  "ak": null,
+  "coordinateSystem": "BD-09",
+  "mode": "unconfigured",
+  "message": "请在部署前填写百度地图浏览器端 AK。"
+}
