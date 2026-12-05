@@ -265,6 +265,27 @@
               </div>
 
               <div class="field-group">
+                <div class="field-heading"><b>轨迹采集</b><span id="trackingModeHint">仅模拟路径</span></div>
+                <div class="tracking-mode-control" role="radiogroup" aria-label="选择轨迹采集模式">
+                  <button class="is-selected" data-tracking-mode="simulation" role="radio" aria-checked="true">
+                    <svg viewBox="0 0 24 24" fill="none"><path d="M4 17c3-8 7-2 10-7s5-2 6-6"/><circle cx="4" cy="17" r="2"/><circle cx="20" cy="4" r="2"/></svg>
+                    <span><b>路径模拟</b><small>无需定位权限</small></span>
+                  </button>
+                  <button data-tracking-mode="gps" role="radio" aria-checked="false">
+                    <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="8"/></svg>
+                    <span><b>持续 GPS</b><small>实时采集轨迹</small></span>
+                  </button>
+                </div>
+                <label class="gps-consent-row" id="gpsConsentRow" hidden>
+                  <input type="checkbox" id="gpsConsentCheckbox" />
+                  <span class="custom-check">
+                    <svg viewBox="0 0 24 24" fill="none"><path d="m6 12 4 4 8-8"/></svg>
+                  </span>
+                  <span>我同意运动过程中持续采集 GPS 轨迹，并在提交训练报告时上传到本服务端用于审核与记录。</span>
+                </label>
+              </div>
+
+              <div class="field-group">
                 <div class="field-heading"><b>训练时长</b><span>建议 10–20 分钟</span></div>
                 <div class="segmented-control" role="radiogroup" aria-label="选择训练时长">
                   <button data-duration="60" role="radio" aria-checked="false">1 分钟<small>演示</small></button>
@@ -387,7 +408,10 @@
                 <canvas id="runCanvas" aria-label="动态跑步路线模拟"></canvas>
                 <div class="scene-top">
                   <span class="scene-label" id="sceneSourceLabel">REAL-TIME PATH</span>
-                  <span class="scene-pill" id="lapPill">第 1 圈</span>
+                  <div class="scene-top-actions">
+                    <span class="gps-live-pill" id="gpsLivePill" hidden><i></i><span>GPS 0 点</span></span>
+                    <span class="scene-pill" id="lapPill">第 1 圈</span>
+                  </div>
                 </div>
                 <div class="scene-bottom">
                   <div class="pace-gauge">
@@ -488,6 +512,7 @@
                   <span id="reportLaps">1.2 圈</span>
                 </div>
                 <p class="report-route-location" id="reportRouteLocation">本地模拟路径</p>
+                <p class="report-gps-summary" id="reportGpsSummary" hidden></p>
                 <canvas id="reportMapCanvas" aria-label="本次训练路线轨迹"></canvas>
                 <div class="map-legend">
                   <span><i class="start"></i>起点</span>
@@ -655,7 +680,7 @@
 
             <div class="designer-tip">
               <svg viewBox="0 0 24 24" fill="none"><path d="M4 17c3-8 7-2 10-7s5-2 6-6"/><circle cx="4" cy="17" r="2"/><circle cx="20" cy="4" r="2"/></svg>
-              <p id="designerTipText">保存后，运动点会按照这条路径实时移动并留下轨迹。该路径为模拟数据，不读取 GPS 坐标。</p>
+              <p id="designerTipText">保存后，运动点会按照这条路径实时移动并留下轨迹。路径节点本身不采集 GPS，可在“轨迹采集”中开启持续 GPS。</p>
             </div>
           </div>
         </dialog>
