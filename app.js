@@ -1531,7 +1531,7 @@ async function switchDesignerMode(mode) {
     : "点击添加 · 拖拽调整";
   $("#saveCustomRoute").textContent = isMap ? "完成路线" : "保存";
   $("#designerTipText").textContent = isMap
-    ? "地图脚本、底图和地点反查由百度地图提供。开启“持续 GPS”后，运动过程仍为路径模拟，并持续采集、在明确授权后上传 GPS 轨迹。"
+    ? "地图脚本、底图和地点反查由百度地图提供。运动过程仍为路径模拟，持续采集 GPS 轨迹；经你明确授权后上传。"
     : "保存后，运动点会按照这条路径实时移动并留下轨迹。路径节点本身不采集 GPS，可在“轨迹采集”中开启持续 GPS。";
   $("#baiduMapContainer").hidden = !isMap;
   $("#designerMapTools").hidden = !isMap;
