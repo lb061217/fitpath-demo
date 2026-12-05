@@ -122,6 +122,11 @@ const state = {
   view: "home",
   selectedPath: "campus",
   activityType: "run",
+  trackingMode: "simulation",
+  gpsConsent: false,
+  gpsWatchId: null,
+  gpsTrack: [],
+  gpsError: "",
   duration: 600,
   intensity: 2,
   consent: false,
@@ -184,7 +189,8 @@ const state = {
     initialized: false,
     runtimeAlert: "",
     geocodeTimer: null,
-    geocodeSequence: 0
+    geocodeSequence: 0,
+    tapStart: null
   },
   officialBridge: {
     status: null,
@@ -462,6 +468,8 @@ async function beginOfficialTrainingSession() {
         intensity: state.intensity,
         cameraMode: state.cameraMode === "camera" ? "camera" : "demo",
         activityType: state.activityType,
+        trackingMode: state.trackingMode,
+        gpsConsent: state.trackingMode === "gps" && state.gpsConsent,
         customRoute:
           state.selectedPath === "custom"
             ? {
@@ -489,6 +497,10 @@ async function beginOfficialTrainingSession() {
 
 async function completeOfficialTrainingSession(report) {
   if (!state.officialBridge.trainingSessionId) {
+    if (state.finalReport?.gps?.consentToUpload) {
+      state.finalReport.gps.uploadStatus = "local_only";
+      updateGpsSummary(state.finalReport);
+    }
     if (isStaticDeployment) {
       setOfficialPill("is-sandbox", "本地训练");
       setOfficialMessage("报告已生成。GitHub Pages 静态版本不包含官方审核服务端。", {
@@ -520,7 +532,15 @@ async function completeOfficialTrainingSession(report) {
           averageCadenceSpm: report.metrics.averageCadenceSpm,
           cadenceSource: report.metrics.cadenceSource,
           cameraMode: report.verification.mode,
-          facePresenceRatePercent: report.verification.facePresenceRatePercent
+          facePresenceRatePercent: report.verification.facePresenceRatePercent,
+          gps: report.gps?.consentToUpload
+            ? {
+                mode: "continuous",
+                consent: true,
+                pointCount: report.gps.actualPointCount,
+                points: report.gps.points
+              }
+            : null
         })
       }
     );
@@ -534,6 +554,12 @@ async function completeOfficialTrainingSession(report) {
       eligibleForSubmission: true,
       officialStatus: "not_yet_submitted"
     };
+    if (state.finalReport.gps?.consentToUpload) {
+      state.finalReport.gps.uploadStatus = result.gpsAccepted
+        ? "uploaded"
+        : "upload_failed";
+      updateGpsSummary(state.finalReport);
+    }
     setOfficialMessage(
       state.officialBridge.status?.mode === "sandbox"
         ? "服务端回执已签发。当前为沙箱，提交只做本地签名与幂等验证。"
@@ -549,6 +575,10 @@ async function completeOfficialTrainingSession(report) {
   } catch (error) {
     state.officialBridge.error = error.message;
     state.officialBridge.receipt = null;
+    if (state.finalReport?.gps?.consentToUpload) {
+      state.finalReport.gps.uploadStatus = "upload_failed";
+      updateGpsSummary(state.finalReport);
+    }
     setOfficialPill("is-error", "回执签发失败");
     setOfficialMessage(`服务端未签发回执：${error.message}`, {
       receipt: "签发失败",
@@ -736,6 +766,125 @@ function selectActivity(activity) {
     button.setAttribute("aria-checked", String(selected));
   });
   $("#cadenceUnit").textContent = activityMeta[activity].cadenceUnit;
+}
+
+function selectTrackingMode(mode) {
+  if (!["simulation", "gps"].includes(mode)) return;
+  state.trackingMode = mode;
+  $$("[data-tracking-mode]").forEach((button) => {
+    const selected = button.dataset.trackingMode === mode;
+    button.classList.toggle("is-selected", selected);
+    button.setAttribute("aria-checked", String(selected));
+  });
+  $("#gpsConsentRow").hidden = mode !== "gps";
+  $("#trackingModeHint").textContent =
+    mode === "gps" ? "持续采集 GPS，完成时按授权上传" : "仅模拟路径";
+  updateConsent();
+}
+
+function updateGpsConsent() {
+  state.gpsConsent = $("#gpsConsentCheckbox").checked;
+  updateConsent();
+}
+
+function updateGpsLivePill() {
+  const pill = $("#gpsLivePill");
+  if (!pill) return;
+  pill.hidden =
+    state.trackingMode !== "gps" ||
+    !["idle", "running", "paused"].includes(state.runStatus);
+  $("span", pill).textContent = state.gpsError
+    ? "GPS 不可用"
+    : `GPS ${state.gpsTrack.length} 点`;
+}
+
+function recordGpsPosition(position) {
+  const point = {
+    lat: Number(position.coords.latitude.toFixed(7)),
+    lng: Number(position.coords.longitude.toFixed(7)),
+    accuracy: Number(
+      Math.min(9999, position.coords.accuracy || 0).toFixed(1)
+    ),
+    altitude:
+      Number.isFinite(position.coords.altitude)
+        ? Number(position.coords.altitude.toFixed(1))
+        : null,
+    speed:
+      Number.isFinite(position.coords.speed)
+        ? Number(Math.max(0, position.coords.speed).toFixed(2))
+        : null,
+    timestamp: new Date(position.timestamp).toISOString()
+  };
+  const last = state.gpsTrack[state.gpsTrack.length - 1];
+  if (
+    last &&
+    calculateGeographicDistance([last, point], false) < 0.002 &&
+    Date.parse(point.timestamp) - Date.parse(last.timestamp) < 2500
+  ) {
+    return;
+  }
+  state.gpsTrack.push(point);
+  if (state.gpsTrack.length > 3000) state.gpsTrack.shift();
+  state.gpsError = "";
+  updateGpsLivePill();
+}
+
+function startGpsTracking() {
+  if (
+    state.trackingMode !== "gps" ||
+    !state.gpsConsent ||
+    state.gpsWatchId !== null
+  ) {
+    return;
+  }
+  if (!navigator.geolocation) {
+    state.gpsError = "浏览器不支持定位";
+    showToast("当前浏览器不支持 GPS 定位，将继续路径模拟。");
+    updateGpsLivePill();
+    return;
+  }
+  if (!window.isSecureContext && !["localhost", "127.0.0.1"].includes(location.hostname)) {
+    state.gpsError = "GPS 需要 HTTPS";
+    showToast("GPS 持续采集需要 HTTPS 页面。");
+    updateGpsLivePill();
+    return;
+  }
+  state.gpsError = "";
+  updateGpsLivePill();
+  state.gpsWatchId = navigator.geolocation.watchPosition(
+    recordGpsPosition,
+    (error) => {
+      state.gpsError =
+        error.code === error.PERMISSION_DENIED
+          ? "定位权限被拒绝"
+          : "定位暂时不可用";
+      showToast(`${state.gpsError}，路径模拟会继续。`);
+      updateGpsLivePill();
+    },
+    {
+      enableHighAccuracy: true,
+      maximumAge: 1500,
+      timeout: 12000
+    }
+  );
+}
+
+function stopGpsTracking() {
+  if (state.gpsWatchId !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(state.gpsWatchId);
+  }
+  state.gpsWatchId = null;
+  $("#gpsLivePill").hidden = true;
+}
+
+function sampleGpsTrack(maxPoints = 720) {
+  if (state.gpsTrack.length <= maxPoints) {
+    return state.gpsTrack.map((point) => ({ ...point }));
+  }
+  const step = (state.gpsTrack.length - 1) / (maxPoints - 1);
+  return Array.from({ length: maxPoints }, (_, index) => ({
+    ...state.gpsTrack[Math.round(index * step)]
+  }));
 }
 
 function calculateRouteLength(points, closed) {
@@ -1295,10 +1444,57 @@ async function initializeBaiduMap() {
   map.enableInertialDragging?.();
   map.addControl(new BMap.NavigationControl());
   map.addControl(new BMap.ScaleControl());
-  map.addEventListener("click", (event) => {
+
+  const interactiveSelector =
+    "#designerMapTools, #mapLocationCard, .designer-stats, .BMap_stdMpCtrl, .BMap_cpyCtrl, .BMap_scaleCtrl, .BMap_Marker, .BMapLabel, .BMap_Label";
+  container.addEventListener("pointerdown", (event) => {
+    if (
+      !event.isPrimary ||
+      event.button !== 0 ||
+      event.target.closest(interactiveSelector)
+    ) {
+      state.map.tapStart = null;
+      return;
+    }
+    state.map.tapStart = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      time: performance.now()
+    };
+  }, true);
+  container.addEventListener("pointermove", (event) => {
+    const start = state.map.tapStart;
+    if (!start || start.pointerId !== event.pointerId) return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 9) {
+      state.map.tapStart = null;
+    }
+  }, true);
+  container.addEventListener("click", (event) => {
+    const start = state.map.tapStart;
+    if (
+      !start ||
+      performance.now() - start.time > 650 ||
+      event.target.closest(interactiveSelector)
+    ) {
+      return;
+    }
+    state.map.tapStart = null;
     if (Date.now() < (state.map.suppressClickUntil || 0)) return;
-    addMapPoint(event.point);
-  });
+    const rect = container.getBoundingClientRect();
+    const pixel = new BMap.Pixel(
+      event.clientX - rect.left,
+      event.clientY - rect.top
+    );
+    const point =
+      typeof map.pixelToPoint === "function"
+        ? map.pixelToPoint(pixel)
+        : map.getCenter();
+    addMapPoint(point);
+  }, true);
+  container.addEventListener("pointercancel", () => {
+    state.map.tapStart = null;
+  }, true);
   state.map.instance = map;
   state.map.geocoder = new BMap.Geocoder();
   state.map.initialized = true;
@@ -1335,8 +1531,8 @@ async function switchDesignerMode(mode) {
     : "点击添加 · 拖拽调整";
   $("#saveCustomRoute").textContent = isMap ? "完成路线" : "保存";
   $("#designerTipText").textContent = isMap
-    ? "地图脚本、底图和地点反查由百度地图提供。运动过程仍为路径模拟，不持续采集或上传 GPS 轨迹。"
-    : "保存后，运动点会按照这条路径实时移动并留下轨迹。该路径为模拟数据，不读取 GPS 坐标。";
+    ? "地图脚本、底图和地点反查由百度地图提供。开启“持续 GPS”后，运动过程仍为路径模拟，并持续采集、在明确授权后上传 GPS 轨迹。"
+    : "保存后，运动点会按照这条路径实时移动并留下轨迹。路径节点本身不采集 GPS，可在“轨迹采集”中开启持续 GPS。";
   $("#baiduMapContainer").hidden = !isMap;
   $("#designerMapTools").hidden = !isMap;
   $("#mapLocationCard").hidden = !isMap;
@@ -1556,7 +1752,9 @@ function updateIntensity(value) {
 
 function updateConsent() {
   state.consent = $("#consentCheckbox").checked;
-  $("#goToCamera").disabled = !state.consent;
+  $("#goToCamera").disabled =
+    !state.consent ||
+    (state.trackingMode === "gps" && !state.gpsConsent);
 }
 
 async function initializeFaceDetector() {
@@ -1760,6 +1958,7 @@ function enterRun() {
 }
 
 function resetRunDisplay() {
+  stopGpsTracking();
   state.runStatus = "idle";
   state.runStarting = false;
   state.elapsedMs = 0;
@@ -1770,6 +1969,8 @@ function resetRunDisplay() {
   state.runFinishAt = 0;
   state.steps = 0;
   state.stepTimes = [];
+  state.gpsTrack = [];
+  state.gpsError = "";
   $("#runDistance").innerHTML = "0.00 <small>km</small>";
   $("#runTime").textContent = "00:00";
   $("#runGoal").textContent = formatClock(state.duration);
@@ -1787,6 +1988,7 @@ function resetRunDisplay() {
       ? "BAIDU MAP · REAL-TIME"
       : `${activityMeta[state.activityType].shortLabel} · REAL-TIME PATH`;
   $("#runLiveStatus").textContent = "等待开始";
+  updateGpsLivePill();
   $("#runInsightText").textContent =
     state.selectedPath === "custom"
       ? "自定义路径已就绪，开始后轨迹将实时生成"
@@ -1847,6 +2049,7 @@ async function startRun() {
 
   if (state.runStatus === "idle") {
     state.runStarting = true;
+    startGpsTracking();
     $("#startRun").disabled = true;
     $("#startRun span").textContent = "建立安全会话…";
     await beginOfficialTrainingSession();
@@ -1949,6 +2152,7 @@ async function finishSession(auto = false) {
   }
   stopAmbientAudio();
   stopStepSensor();
+  stopGpsTracking();
   cancelAnimationFrame(state.animationFrame);
   $("#runLiveStatus").textContent = "轨迹记录完成";
 
@@ -1969,6 +2173,16 @@ async function finishSession(auto = false) {
     state.cameraMode === "camera" && state.faceSamples > 0
       ? Math.round((state.facePresentSamples / state.faceSamples) * 100)
       : null;
+  const gpsEnabled = state.trackingMode === "gps";
+  const gpsPoints = gpsEnabled ? sampleGpsTrack() : [];
+  const gpsDistanceKm =
+    gpsEnabled && state.gpsTrack.length > 1
+      ? calculateGeographicDistance(state.gpsTrack, false)
+      : 0;
+  const gpsAccuracies = state.gpsTrack
+    .map((point) => point.accuracy)
+    .filter((value) => Number.isFinite(value))
+    .sort((left, right) => left - right);
 
   state.finalReport = {
     schema: "fitpath.training-report/v1",
@@ -2010,6 +2224,24 @@ async function finishSession(auto = false) {
       facePresenceRatePercent: presenceRate,
       identityStored: false,
       videoUploaded: false
+    },
+    gps: {
+      mode: gpsEnabled ? "continuous" : "not_enabled",
+      consentToUpload: gpsEnabled && state.gpsConsent,
+      uploadStatus:
+        gpsEnabled &&
+        state.gpsConsent &&
+        state.officialBridge.trainingSessionId
+          ? "pending"
+          : "local_only",
+      actualPointCount: state.gpsTrack.length,
+      includedPointCount: gpsPoints.length,
+      distanceKm: gpsDistanceKm,
+      medianAccuracyMeters: gpsAccuracies.length
+        ? gpsAccuracies[Math.floor(gpsAccuracies.length / 2)]
+        : null,
+      error: state.gpsError || null,
+      points: gpsPoints
     }
   };
 
@@ -2056,11 +2288,14 @@ function renderReport(report) {
   $("#reportRouteLocation").textContent =
     geoRoute?.provider === "baidu"
       ? `百度地图 · ${geoRoute.address || geoRoute.locationLabel || "已选择地点"}`
-      : "本地模拟路径 · 不读取 GPS";
+      : report.gps?.mode === "continuous"
+        ? "路径模拟 + 持续 GPS 采集"
+        : "本地模拟路径 · 未采集 GPS";
   $("#reportRouteLocation").classList.toggle(
     "is-map",
     geoRoute?.provider === "baidu"
   );
+  updateGpsSummary(report);
   $("#reportSubtitle").textContent =
     report.route.key === "custom"
       ? `一次 ${formatClock(duration)} 的${
@@ -2080,6 +2315,35 @@ function renderReport(report) {
   } else {
     $("#reportProvenance").textContent = "计时与路线由浏览器生成；步频为演示配速。它不是官方体测成绩，也不能直接绕过平台校验。";
   }
+}
+
+function updateGpsSummary(report) {
+  const gps = report.gps;
+  if (gps?.mode !== "continuous") {
+    $("#reportGpsSummary").hidden = true;
+    return;
+  }
+  $("#reportGpsSummary").hidden = false;
+  const uploadText =
+    gps.uploadStatus === "uploaded"
+      ? "已上传到本服务端"
+      : gps.uploadStatus === "upload_failed"
+        ? "上传失败，仍保留在本地报告"
+        : gps.consentToUpload
+          ? "等待随训练报告上传"
+          : "仅保存在本设备";
+  $("#reportGpsSummary").textContent =
+    gps.actualPointCount > 0
+      ? `持续 GPS：${gps.actualPointCount} 个定位点 · 实测轨迹 ${Number(
+          gps.distanceKm || 0
+        ).toFixed(2)} km · 中位精度 ${
+          gps.medianAccuracyMeters == null
+            ? "未知"
+            : `${Math.round(gps.medianAccuracyMeters)} m`
+        } · ${uploadText}`
+      : `持续 GPS 已开启，但本次未获得定位点${
+          gps.error ? `：${gps.error}` : ""
+        }`;
 }
 
 function buildShareText() {
@@ -2598,6 +2862,12 @@ function bindEvents() {
     button.addEventListener("click", () => selectActivity(button.dataset.activity));
   });
 
+  $$("[data-tracking-mode]").forEach((button) => {
+    button.addEventListener("click", () =>
+      selectTrackingMode(button.dataset.trackingMode)
+    );
+  });
+
   $$("[data-duration]").forEach((button) => {
     button.addEventListener("click", () => selectDuration(button.dataset.duration));
   });
@@ -2683,6 +2953,7 @@ function bindEvents() {
 
   $("#intensityRange").addEventListener("input", (event) => updateIntensity(event.target.value));
   $("#consentCheckbox").addEventListener("change", updateConsent);
+  $("#gpsConsentCheckbox").addEventListener("change", updateGpsConsent);
 
   $("#goToCamera").addEventListener("click", async () => {
     if (!state.consent) {
@@ -2754,6 +3025,7 @@ function bindEvents() {
   window.addEventListener("beforeunload", () => {
     stopCamera();
     stopAmbientAudio();
+    stopGpsTracking();
   });
 
   document.addEventListener("visibilitychange", () => {
@@ -2770,6 +3042,7 @@ function init() {
   installMapAlertBridge();
   updateIntensity(2);
   selectActivity("run");
+  selectTrackingMode("simulation");
   loadSavedCustomRoute();
   updateConsent();
   bindEvents();
