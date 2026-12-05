@@ -1165,6 +1165,35 @@ function updateDesignerFromMap() {
   updateDesignerStats();
 }
 
+function addMapPoint(point) {
+  if (!point) return false;
+  if (state.designer.geoPoints.length >= 24) {
+    showToast("地图路线最多支持 24 个节点。");
+    return false;
+  }
+  state.designer.geoPoints.push({
+    lng: Number(point.lng.toFixed(6)),
+    lat: Number(point.lat.toFixed(6))
+  });
+  state.designer.locationAddress = "";
+  updateMapLocationCard(point);
+  reverseGeocodeMapPoint(point);
+  updateDesignerFromMap();
+  renderBaiduMapRoute(state.designer.geoPoints.length === 2);
+  return true;
+}
+
+function addMapCenterPoint() {
+  if (!state.map.instance || !window.BMap) {
+    showToast("百度地图尚未就绪。");
+    return;
+  }
+  const center = state.map.instance.getCenter();
+  if (addMapPoint(center)) {
+    showToast(`已添加第 ${state.designer.geoPoints.length} 个路点。`);
+  }
+}
+
 function reverseGeocodeMapPoint(point) {
   if (!state.map.geocoder || !window.BMap) return;
   clearTimeout(state.map.geocodeTimer);
@@ -1268,19 +1297,7 @@ async function initializeBaiduMap() {
   map.addControl(new BMap.ScaleControl());
   map.addEventListener("click", (event) => {
     if (Date.now() < (state.map.suppressClickUntil || 0)) return;
-    if (state.designer.geoPoints.length >= 24) {
-      showToast("地图路线最多支持 24 个节点。");
-      return;
-    }
-    state.designer.geoPoints.push({
-      lng: Number(event.point.lng.toFixed(6)),
-      lat: Number(event.point.lat.toFixed(6))
-    });
-    state.designer.locationAddress = "";
-    updateMapLocationCard(event.point);
-    reverseGeocodeMapPoint(event.point);
-    updateDesignerFromMap();
-    renderBaiduMapRoute(state.designer.geoPoints.length === 2);
+    addMapPoint(event.point);
   });
   state.map.instance = map;
   state.map.geocoder = new BMap.Geocoder();
@@ -2591,6 +2608,7 @@ function bindEvents() {
   $("#designerMapTab").addEventListener("click", () => switchDesignerMode("map"));
   $("#switchToCanvasMode").addEventListener("click", () => switchDesignerMode("canvas"));
   $("#locateMapPosition").addEventListener("click", locateMapPosition);
+  $("#addCenterMapPoint").addEventListener("click", addMapCenterPoint);
   $("#undoRoutePoint").addEventListener("click", () => {
     if (state.designer.mode === "map") {
       state.designer.geoPoints.pop();
