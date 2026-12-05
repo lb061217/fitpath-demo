@@ -141,6 +141,9 @@ const state = {
   animationFrame: null,
   runStartedAt: 0,
   runFinishAt: 0,
+  lastRunDrawAt: 0,
+  lastRunStatsAt: 0,
+  lastDesignerDrawAt: 0,
   steps: 0,
   stepTimes: [],
   sensorEnabled: false,
@@ -179,7 +182,9 @@ const state = {
     geocoder: null,
     loadPromise: null,
     initialized: false,
-    runtimeAlert: ""
+    runtimeAlert: "",
+    geocodeTimer: null,
+    geocodeSequence: 0
   },
   officialBridge: {
     status: null,
@@ -1017,7 +1022,11 @@ function designerPreviewLoop(timestamp) {
     state.designer.previewFrame = null;
     return;
   }
-  if (state.designer.mode === "canvas") {
+  if (
+    state.designer.mode === "canvas" &&
+    timestamp - state.lastDesignerDrawAt >= 32
+  ) {
+    state.lastDesignerDrawAt = timestamp;
     drawDesignerCanvas(timestamp);
   }
   state.designer.previewFrame = requestAnimationFrame(designerPreviewLoop);
@@ -1158,17 +1167,21 @@ function updateDesignerFromMap() {
 
 function reverseGeocodeMapPoint(point) {
   if (!state.map.geocoder || !window.BMap) return;
-  state.map.geocoder.getLocation(point, (result) => {
-    if (!result) return;
-    const address =
-      result.address || result.business || "已选择地图位置";
-    state.designer.locationAddress = address;
-    state.designer.locationLabel = address;
-    updateMapLocationCard(point, address);
-  });
+  clearTimeout(state.map.geocodeTimer);
+  const sequence = ++state.map.geocodeSequence;
+  state.map.geocodeTimer = setTimeout(() => {
+    state.map.geocoder.getLocation(point, (result) => {
+      if (!result || sequence !== state.map.geocodeSequence) return;
+      const address =
+        result.address || result.business || "已选择地图位置";
+      state.designer.locationAddress = address;
+      state.designer.locationLabel = address;
+      updateMapLocationCard(point, address);
+    });
+  }, 260);
 }
 
-function renderBaiduMapRoute() {
+function renderBaiduMapRoute(fitViewport = false) {
   if (!state.map.instance || !window.BMap) return;
   const map = state.map.instance;
   map.clearOverlays();
@@ -1216,7 +1229,7 @@ function renderBaiduMapRoute() {
       };
       updateDesignerFromMap();
       reverseGeocodeMapPoint(next);
-      renderBaiduMapRoute();
+      renderBaiduMapRoute(false);
     });
     map.addOverlay(marker);
     state.map.markers.push(marker);
@@ -1226,7 +1239,7 @@ function renderBaiduMapRoute() {
     map.centerAndZoom(points[0], 16);
     reverseGeocodeMapPoint(points[0]);
   }
-  if (points.length > 1) {
+  if (points.length > 1 && fitViewport) {
     map.setViewport(points, { margins: [68, 28, 100, 28] });
   }
 }
@@ -1235,7 +1248,7 @@ async function initializeBaiduMap() {
   const container = $("#baiduMapContainer");
   if (state.map.initialized) {
     setTimeout(() => state.map.instance?.checkResize?.(), 60);
-    renderBaiduMapRoute();
+    renderBaiduMapRoute(true);
     return;
   }
   await new Promise((resolve) =>
@@ -1246,10 +1259,11 @@ async function initializeBaiduMap() {
   const center = fallbackPoint
     ? new BMap.Point(fallbackPoint.lng, fallbackPoint.lat)
     : new BMap.Point(116.397428, 39.90923);
-  const map = new BMap.Map(container, { enableMapClick: false });
+  const map = new BMap.Map(container, { enableMapClick: true });
   map.centerAndZoom(center, fallbackPoint ? 16 : 12);
   map.enableScrollWheelZoom(true);
   map.enableDragging();
+  map.enableInertialDragging?.();
   map.addControl(new BMap.NavigationControl());
   map.addControl(new BMap.ScaleControl());
   map.addEventListener("click", (event) => {
@@ -1266,12 +1280,12 @@ async function initializeBaiduMap() {
     updateMapLocationCard(event.point);
     reverseGeocodeMapPoint(event.point);
     updateDesignerFromMap();
-    renderBaiduMapRoute();
+    renderBaiduMapRoute(state.designer.geoPoints.length === 2);
   });
   state.map.instance = map;
   state.map.geocoder = new BMap.Geocoder();
   state.map.initialized = true;
-  renderBaiduMapRoute();
+  renderBaiduMapRoute(true);
 }
 
 function showMapUnavailable(title, text) {
@@ -1300,8 +1314,9 @@ async function switchDesignerMode(mode) {
   $("#designerCanvasTab").setAttribute("aria-selected", String(!isMap));
   $("#designerMapTab").setAttribute("aria-selected", String(isMap));
   $("#designerCanvasHint").textContent = isMap
-    ? "点击地图添加 · 拖动标记调整"
+    ? "点击地图添加路点 · 至少 2 个后完成"
     : "点击添加 · 拖拽调整";
+  $("#saveCustomRoute").textContent = isMap ? "完成路线" : "保存";
   $("#designerTipText").textContent = isMap
     ? "地图脚本、底图和地点反查由百度地图提供。运动过程仍为路径模拟，不持续采集或上传 GPS 轨迹。"
     : "保存后，运动点会按照这条路径实时移动并留下轨迹。该路径为模拟数据，不读取 GPS 坐标。";
@@ -1732,6 +1747,8 @@ function resetRunDisplay() {
   state.runStarting = false;
   state.elapsedMs = 0;
   state.lastFrameTime = null;
+  state.lastRunDrawAt = 0;
+  state.lastRunStatsAt = 0;
   state.runStartedAt = 0;
   state.runFinishAt = 0;
   state.steps = 0;
@@ -1855,7 +1872,10 @@ function runLoop(timestamp) {
   state.elapsedMs += delta;
   state.lastFrameTime = timestamp;
 
-  updateRunDisplay();
+  if (timestamp - state.lastRunStatsAt >= 100 || state.lastRunStatsAt === 0) {
+    state.lastRunStatsAt = timestamp;
+    updateRunDisplay();
+  }
   drawRunScene(timestamp);
 
   if (currentElapsedSeconds() >= state.duration) {
@@ -2137,7 +2157,7 @@ function stopAmbientAudio() {
 
 function setupCanvas(canvas) {
   const rect = canvas.getBoundingClientRect();
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   const width = Math.max(1, Math.round(rect.width * dpr));
   const height = Math.max(1, Math.round(rect.height * dpr));
   if (canvas.width !== width || canvas.height !== height) {
@@ -2261,6 +2281,13 @@ function drawHomeRoute() {
 function drawRunScene(timestamp = performance.now()) {
   const canvas = $("#runCanvas");
   if (!canvas || state.view !== "run") return;
+  if (
+    state.runStatus === "running" &&
+    timestamp - state.lastRunDrawAt < 32
+  ) {
+    return;
+  }
+  state.lastRunDrawAt = timestamp;
   const { context, width, height } = setupCanvas(canvas);
   const routeMeta = selectedRouteMeta();
   const lapProgress =
