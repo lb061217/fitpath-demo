@@ -1326,10 +1326,12 @@ async function switchDesignerMode(mode) {
     return;
   }
   $("#mapLoading").hidden = false;
+  state.map.runtimeAlert = "";
   try {
     await loadBaiduMapApi(state.map.config.ak);
     if (state.designer.mode !== "map") return;
     await initializeBaiduMap();
+    if (state.map.runtimeAlert) throw new Error(state.map.runtimeAlert);
     $("#mapLoading").hidden = true;
     $("#mapUnavailable").hidden = true;
     $("#designerMapTools").hidden = false;
