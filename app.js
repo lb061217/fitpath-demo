@@ -1,6 +1,14 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-const isStaticDeployment = location.hostname.endsWith(".github.io");
+const isStaticDeployment = [
+  "github.io",
+  "cdn.jsdelivr.net",
+  "raw.githack.com",
+  "cdn.statically.io"
+].some(
+  (domain) =>
+    location.hostname === domain || location.hostname.endsWith(`.${domain}`)
+);
 
 const views = $$(".view");
 const toast = $("#toast");
@@ -1033,9 +1041,7 @@ function closeRouteDesigner() {
 }
 
 async function loadMapConfig() {
-  try {
-    state.map.config = await rawApiRequest("/api/v1/map/config");
-  } catch {
+  if (isStaticDeployment) {
     try {
       state.map.config = await rawApiRequest("./map-config.json");
     } catch {
@@ -1044,6 +1050,20 @@ async function loadMapConfig() {
         configured: false,
         message: "无法读取地图配置。"
       };
+    }
+  } else {
+    try {
+      state.map.config = await rawApiRequest("/api/v1/map/config");
+    } catch {
+      try {
+        state.map.config = await rawApiRequest("./map-config.json");
+      } catch {
+        state.map.config = {
+          provider: "baidu",
+          configured: false,
+          message: "无法读取地图配置。"
+        };
+      }
     }
   }
   const mapTab = $("#designerMapTab");
